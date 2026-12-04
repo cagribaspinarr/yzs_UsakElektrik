@@ -1,0 +1,14 @@
+# Gizli bilgiler (API anahtarı)
+.env
+.streamlit/secrets.toml
+
+# Üretilen çıktılar
+figure/
+data/cache/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
