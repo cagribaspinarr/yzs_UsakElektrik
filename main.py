@@ -19,16 +19,31 @@ from visual.plotting import convergence_plot, route_map, route_plot
 st.set_page_config(page_title="ACO Arıza Rotası - Uşak", page_icon="⚡", layout="wide")
 
 st.title("⚡ Uşak Elektrik Arıza Ekibi Rota Optimizasyonu")
-st.caption("Senaryo 2 · 15 mahalle · Google Maps API + Karınca Kolonisi Algoritması (ACO)")
+st.caption("Senaryo 2 · 15 mahalle · Gerçek yol verisi + Karınca Kolonisi Algoritması (ACO)")
 
 
 # ------------------------------------------------------------------ veri
-@st.cache_data(show_spinner="Google Maps'ten veriler alınıyor...")
-def load_data(use_api):
+SOURCES = {
+    "osm": "OpenStreetMap (gerçek yol, ücretsiz)",
+    "google": "Google Maps API",
+    "estimate": "Tahmini veri (kuş uçuşu)",
+}
+
+
+@st.cache_data(show_spinner="Yol verileri alınıyor...")
+def load_data(source_key):
     """Koordinatları ve mesafe/süre matrislerini hazırlar."""
     locations = get_locations()
 
-    if use_api:
+    if source_key == "osm":
+        from core.osm import build_distance_matrix, geocode_locations
+
+        geo = geocode_locations(locations)
+        coords = [(g["lat"], g["lng"]) for g in geo]
+        distance, duration = build_distance_matrix(coords)
+        return geo, distance, duration, "OpenStreetMap / OSRM (gerçek yol verisi)"
+
+    if source_key == "google":
         from core.google_maps import build_distance_matrix, geocode_locations, get_client
 
         client = get_client(get_api_key())
@@ -42,7 +57,7 @@ def load_data(use_api):
             "lng": l["approx"][1], "formatted_address": "(yaklaşık)"} for l in locations]
     coords = [(g["lat"], g["lng"]) for g in geo]
     distance, duration = estimated_matrices(coords)
-    return geo, distance, duration, "Tahmini veri (API anahtarı yok)"
+    return geo, distance, duration, "Tahmini veri (yaklaşık koordinat, kuş uçuşu)"
 
 
 api_key = get_api_key()
@@ -50,10 +65,11 @@ api_key = get_api_key()
 # ------------------------------------------------------------------ yan menü
 with st.sidebar:
     st.header("Ayarlar")
-    use_api = st.toggle("Google Maps API kullan", value=bool(api_key), disabled=not api_key)
-    if not api_key:
-        st.warning("API anahtarı bulunamadı. `.env` veya `.streamlit/secrets.toml` "
-                   "dosyasına `GOOGLE_MAPS_API_KEY` ekleyin. Şimdilik tahmini veri kullanılıyor.")
+    source_options = ["osm", "google", "estimate"] if api_key else ["osm", "estimate"]
+    source_key = st.radio("Veri kaynağı", options=source_options,
+                          format_func=lambda k: SOURCES[k],
+                          help="OpenStreetMap gerçek yol ağını kullanır ve anahtar gerektirmez. "
+                               "Google Maps için faturalandırması açık bir API anahtarı gerekir.")
 
     metric = st.radio(
         "Optimize edilecek ölçüt",
@@ -75,9 +91,12 @@ with st.sidebar:
     run = st.button("🐜 Algoritmayı Başlat", type="primary", width="stretch")
 
 try:
-    locations, distance, duration, source = load_data(use_api)
+    locations, distance, duration, source = load_data(source_key)
 except Exception as e:
-    st.error(f"Google Maps verisi alınamadı: {e}")
+    st.error(f"{SOURCES[source_key]} verisi alınamadı: {e}")
+    if source_key == "google":
+        st.info("Soldaki menüden **OpenStreetMap** veri kaynağını seçerek "
+                "anahtarsız gerçek yol verisiyle devam edebilirsiniz.")
     st.stop()
 
 names = [l["name"] for l in locations]
@@ -116,11 +135,11 @@ if run:
 
     st.session_state["result"] = {
         "tour": best_tour, "history": colony.history, "iter_best": colony.iter_best,
-        "metric": metric, "use_api": use_api, "elapsed": elapsed,
+        "metric": metric, "source_key": source_key, "elapsed": elapsed,
     }
 
 result = st.session_state.get("result")
-if result and result["metric"] == metric and result["use_api"] == use_api:
+if result and result["metric"] == metric and result.get("source_key") == source_key:
     tour = result["tour"]
     total_km = tour_cost(tour, distance) / 1000
     total_min = tour_cost(tour, duration) / 60
@@ -137,11 +156,15 @@ if result and result["metric"] == metric and result["use_api"] == use_api:
     with col_map:
         st.markdown("#### 🗺️ En kısa rota")
         road_path = None
-        if use_api:
+        coords = [(l["lat"], l["lng"]) for l in locations]
+        if source_key != "estimate":
             try:
-                from core.google_maps import get_client, get_route_geometry
-                road_path = get_route_geometry(get_client(api_key),
-                                               [(l["lat"], l["lng"]) for l in locations], tour)
+                if source_key == "osm":
+                    from core.osm import get_route_geometry as osm_route_geometry
+                    road_path = osm_route_geometry(coords, tour)
+                else:
+                    from core.google_maps import get_client, get_route_geometry
+                    road_path = get_route_geometry(get_client(api_key), coords, tour)
             except Exception as e:
                 st.caption(f"Yol geometrisi alınamadı, düz çizgi gösteriliyor ({e})")
         st_folium(route_map(locations, tour, road_path), height=520, use_container_width=True,
